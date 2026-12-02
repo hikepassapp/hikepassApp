@@ -19,9 +19,9 @@ class RiwayatController extends GetxController {
     _service = Get.find<RiwayatService>();
     _hikingService = Get.find<HikingService>();
     // Load related hiking records so history can link to pending check-ins
-    _hikingService.loadFromSupabase();
+    _hikingService.loadFromFirestore();
 
-    // Load history from Supabase
+    // Load history from Firestore
     _loadHistory();
   }
 
@@ -33,12 +33,12 @@ class RiwayatController extends GetxController {
 
 
   Future<void> _loadHistory() async {
-    await _service.loadFromSupabase();
+    await _service.loadFromFirestore();
   }
 
-  /// Public method to refresh history from Supabase
+  /// Public method to refresh history from Firestore
   Future<void> refreshHistory() async {
-    await _service.loadFromSupabase();
+    await _service.loadFromFirestore();
   }
 
   List<RiwayatModel> get items {

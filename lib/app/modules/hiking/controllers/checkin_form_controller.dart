@@ -67,7 +67,7 @@ class CheckInFormController extends GetxController {
       print('✅ Step 1: Hiking table updated');
 
       // ✨ 2. Refresh hiking service to get latest data
-      await _hikingService.loadFromSupabase();
+      await _hikingService.loadFromFirestore();
       print('✅ Step 2: Hiking data refreshed');
 
       // ✨ 3. Get updated hiking with checkInDate
@@ -115,7 +115,7 @@ class CheckInFormController extends GetxController {
       // ✨ 6. Refresh riwayat service
       if (Get.isRegistered<RiwayatService>()) {
         final riwayatService = Get.find<RiwayatService>();
-        await riwayatService.loadFromSupabase();
+        await riwayatService.loadFromFirestore();
         print('✅ Step 5: Riwayat data refreshed from database');
       }
 

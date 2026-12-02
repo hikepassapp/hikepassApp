@@ -1,9 +1,11 @@
 import 'dart:io';
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:image_picker/image_picker.dart';
+import '../../../config/firebase_config.dart';
 import '../../../services/auth_service.dart';
-import '../../../config/supabase_config.dart';
+import '../../../services/cloudinary_service.dart';
 import '../../../services/error_handling_service.dart';
 import '../../../services/image_optimization_service.dart';
 import '../../../utils/validators.dart';
@@ -11,7 +13,7 @@ import '../../../utils/validators.dart';
 class ProfileController extends GetxController {
   late final AuthService _authService;
   late final ErrorHandlingService _errorService;
-  final _supabase = SupabaseConfig.client;
+  final FirebaseFirestore _firestore = FirebaseConfig.firestore;
   final ImagePicker _picker = ImagePicker();
 
   var isLoading = true.obs;
@@ -84,59 +86,58 @@ class ProfileController extends GetxController {
     super.onClose();
   }
 
-  // Load user profile from Supabase
+  // Load user profile from Firestore
   Future<void> loadUserProfile() async {
     try {
       isLoading.value = true;
 
       debugPrint('=== Loading User Profile ===');
 
-      // Get current user
       final currentUser = _authService.currentUser;
       if (currentUser == null) {
         debugPrint('No user logged in');
         return;
       }
 
-      userId.value = currentUser.id;
+      userId.value = currentUser.uid;
       debugPrint('User ID: ${userId.value}');
 
-      // Get user profile from users table
       final userProfile = await _authService.getUserProfile();
       if (userProfile != null) {
         debugPrint('User Profile: $userProfile');
 
-        email.value = userProfile['email'] ?? '';
-        namaLengkap.value = userProfile['full_name'] ?? '';
-        kontak.value = userProfile['phone_number'] ?? '';
-        avatarUrl.value = userProfile['avatar_url'] ?? '';
-        username.value =
-            userProfile['email']?.split('@')[0] ??
-            ''; // Derive username from email
+        email.value = (userProfile['email'] ?? currentUser.email ?? '')
+            .toString();
+        namaLengkap.value = (userProfile['full_name'] ?? '').toString();
+        kontak.value = (userProfile['phone_number'] ?? '').toString();
+        avatarUrl.value = (userProfile['avatar_url'] ?? '').toString();
+        username.value = email.value.contains('@')
+            ? email.value.split('@')[0]
+            : '';
 
-        // Update text controllers
         emailController.text = email.value;
         namaLengkapController.text = namaLengkap.value;
         kontakController.text = kontak.value;
         usernameController.text = username.value;
+      } else {
+        email.value = currentUser.email ?? '';
+        emailController.text = email.value;
       }
 
-      // Get pendaki profile from pendaki_profiles table
       final pendakiProfile = await _authService.getPendakiProfile();
       if (pendakiProfile != null) {
         debugPrint('Pendaki Profile: $pendakiProfile');
 
-        nik.value = pendakiProfile['nik'] ?? '';
-        alamat.value = pendakiProfile['full_address'] ?? '';
-        jenisKelamin.value = pendakiProfile['gender'] ?? 'Laki-laki';
+        nik.value = (pendakiProfile['nik'] ?? '').toString();
+        alamat.value = (pendakiProfile['full_address'] ?? '').toString();
+        jenisKelamin.value = (pendakiProfile['gender'] ?? 'Laki-laki')
+            .toString();
 
-        // Update text controllers
         nikController.text = nik.value;
         alamatController.text = alamat.value;
 
-        // Format birth_date if exists
         if (pendakiProfile['birth_date'] != null) {
-          tanggalLahir.value = pendakiProfile['birth_date'];
+          tanggalLahir.value = pendakiProfile['birth_date'].toString();
         }
       }
 
@@ -176,16 +177,14 @@ class ProfileController extends GetxController {
 
   void viewAboutTicket() {}
 
-  // Update profile in Supabase
+  // Update profile in Firestore
   Future<bool> updateProfile() async {
     try {
-      // Get values from controllers
       nik.value = nikController.text.trim();
       namaLengkap.value = namaLengkapController.text.trim();
       kontak.value = kontakController.text.trim();
       alamat.value = alamatController.text.trim();
 
-      // Validate inputs
       final nikError = Validators.validateNIK(nik.value);
       if (nikError != null) {
         Get.snackbar(
@@ -240,53 +239,32 @@ class ProfileController extends GetxController {
         return false;
       }
 
-      debugPrint('=== Updating Profile ===');
-      debugPrint('NIK: ${nik.value}');
-      debugPrint('Name: ${namaLengkap.value}');
-      debugPrint('Phone: ${kontak.value}');
-      debugPrint('Gender: ${jenisKelamin.value}');
-      debugPrint('Address: ${alamat.value}');
-
-      final userId = _authService.currentUser?.id;
-
-      if (userId == null) {
+      final uid = _authService.currentUser?.uid;
+      if (uid == null) {
         throw Exception('User not logged in');
       }
 
-      // Update users table with retry
+      final now = DateTime.now().toIso8601String();
+
       await _errorService.retryOperation(
-        operation: () => SupabaseConfig.client
-            .from('users')
-            .update({
-              'full_name': namaLengkap.value,
-              'phone_number': kontak.value,
-              'updated_at': DateTime.now().toIso8601String(),
-            })
-            .eq('id', userId),
+        operation: () => _firestore.collection('users').doc(uid).set({
+          'full_name': namaLengkap.value,
+          'phone_number': kontak.value,
+          'updated_at': now,
+          'pendaki_profile': {
+            'id': uid,
+            'nik': nik.value,
+            'full_name': namaLengkap.value,
+            'phone_number': kontak.value,
+            'gender': jenisKelamin.value,
+            'full_address': alamat.value,
+            'updated_at': now,
+          },
+        }, SetOptions(merge: true)),
         maxRetries: 3,
       );
 
-      debugPrint('Users table updated');
-
-      // Update pendaki_profiles table with retry
-      await _errorService.retryOperation(
-        operation: () => SupabaseConfig.client
-            .from('pendaki_profiles')
-            .update({
-              'nik': nik.value,
-              'full_name': namaLengkap.value,
-              'phone_number': kontak.value,
-              'gender': jenisKelamin.value,
-              'full_address': alamat.value,
-              'updated_at': DateTime.now().toIso8601String(),
-            })
-            .eq('id', userId),
-        maxRetries: 3,
-      );
-
-      debugPrint('Pendaki profiles table updated');
-      debugPrint('=== Profile Updated Successfully ===');
-
+      debugPrint('=== Profile Updated Successfully in Firestore ===');
       return true;
     } catch (e) {
       debugPrint('=== Update Profile Error ===');
@@ -352,17 +330,16 @@ class ProfileController extends GetxController {
     }
   }
 
-  // Upload avatar to Supabase Storage
+  // Upload avatar to Cloudinary (Free Tier) and save URL to Firestore
   Future<void> uploadAvatar(File imageFile) async {
     try {
       isUploadingAvatar.value = true;
 
-      final userId = _authService.currentUser?.id;
-      if (userId == null) throw Exception('User not logged in');
+      final uid = _authService.currentUser?.uid;
+      if (uid == null) throw Exception('User not logged in');
 
-      debugPrint('=== Uploading Avatar ===');
+      debugPrint('=== Uploading Avatar to Cloudinary ===');
 
-      // Validate image file
       final fileSize = await imageFile.length();
       final validationError = Validators.validateImageFile(
         imageFile.path,
@@ -379,7 +356,6 @@ class ProfileController extends GetxController {
         return;
       }
 
-      // Optimize image before upload
       debugPrint('Optimizing image...');
       final optimizedImage = await ImageOptimizationService.optimizeImage(
         imageFile: imageFile,
@@ -394,59 +370,25 @@ class ProfileController extends GetxController {
         );
         return;
       }
-      final optimizedFileSize = await optimizedImage.length();
-      debugPrint('Image optimized: ${optimizedFileSize / 1024 / 1024} MB');
 
-      // Generate unique filename
-      final fileExt = optimizedImage.path.split('.').last;
-      final fileName =
-          '$userId-${DateTime.now().millisecondsSinceEpoch}.$fileExt';
-      final filePath = fileName;
-
-      debugPrint('File path: $filePath');
-
-      // Delete old avatar if exists
-      if (avatarUrl.value.isNotEmpty) {
-        try {
-          final oldFileName = avatarUrl.value.split('/').last.split('?').first;
-          debugPrint('Deleting old avatar: $oldFileName');
-          await _errorService.retryOperation(
-            operation: () =>
-                _supabase.storage.from('avatars').remove([oldFileName]),
-            maxRetries: 2,
-          );
-        } catch (e) {
-          debugPrint('Error deleting old avatar: $e');
-        }
-      }
-
-      // Upload new avatar with retry
-      debugPrint('Uploading new avatar...');
-      await _errorService.retryOperation(
-        operation: () =>
-            _supabase.storage.from('avatars').upload(filePath, optimizedImage),
+      final publicUrl = await _errorService.retryOperation(
+        operation: () => CloudinaryService.uploadImage(
+          optimizedImage,
+          folder: 'avatars',
+        ),
         maxRetries: 3,
       );
 
-      // Get public URL
-      final publicUrl = _supabase.storage
-          .from('avatars')
-          .getPublicUrl(filePath);
       debugPrint('Avatar URL: $publicUrl');
 
-      // Update user profile in database with retry
       await _errorService.retryOperation(
-        operation: () => _supabase
-            .from('users')
-            .update({
-              'avatar_url': publicUrl,
-              'updated_at': DateTime.now().toIso8601String(),
-            })
-            .eq('id', userId),
+        operation: () => _firestore.collection('users').doc(uid).set({
+          'avatar_url': publicUrl,
+          'updated_at': DateTime.now().toIso8601String(),
+        }, SetOptions(merge: true)),
         maxRetries: 3,
       );
 
-      // Update local state
       avatarUrl.value = publicUrl;
 
       debugPrint('=== Avatar Uploaded Successfully ===');
@@ -536,33 +478,21 @@ class ProfileController extends GetxController {
     );
   }
 
-  // Remove avatar
+  // Remove avatar reference in Firestore
   Future<void> removeAvatar() async {
     try {
       isUploadingAvatar.value = true;
 
-      final userId = _authService.currentUser?.id;
-      if (userId == null) throw Exception('User not logged in');
+      final uid = _authService.currentUser?.uid;
+      if (uid == null) throw Exception('User not logged in');
 
       debugPrint('=== Removing Avatar ===');
 
-      // Delete from storage
-      if (avatarUrl.value.isNotEmpty) {
-        final oldFileName = avatarUrl.value.split('/').last.split('?').first;
-        debugPrint('Deleting avatar: $oldFileName');
-        await _supabase.storage.from('avatars').remove([oldFileName]);
-      }
+      await _firestore.collection('users').doc(uid).set({
+        'avatar_url': '',
+        'updated_at': DateTime.now().toIso8601String(),
+      }, SetOptions(merge: true));
 
-      // Update database
-      await _supabase
-          .from('users')
-          .update({
-            'avatar_url': null,
-            'updated_at': DateTime.now().toIso8601String(),
-          })
-          .eq('id', userId);
-
-      // Update local state
       avatarUrl.value = '';
 
       debugPrint('=== Avatar Removed Successfully ===');
@@ -613,7 +543,6 @@ class ProfileController extends GetxController {
   // Change password
   Future<void> changePassword() async {
     try {
-      // Validate inputs
       if (currentPasswordController.text.trim().isEmpty) {
         Get.snackbar(
           'Error',
@@ -647,7 +576,6 @@ class ProfileController extends GetxController {
         return;
       }
 
-      // Validate password requirements
       if (!hasMinLengthChangePassword.value ||
           !hasUpperCaseChangePassword.value ||
           !hasLowerCaseChangePassword.value ||
@@ -662,7 +590,6 @@ class ProfileController extends GetxController {
         return;
       }
 
-      // Validate password match
       if (newPasswordController.text.trim() !=
           confirmPasswordController.text.trim()) {
         Get.snackbar(
@@ -675,7 +602,6 @@ class ProfileController extends GetxController {
         return;
       }
 
-      // Validate new password is different from current
       if (currentPasswordController.text.trim() ==
           newPasswordController.text.trim()) {
         Get.snackbar(
@@ -690,9 +616,8 @@ class ProfileController extends GetxController {
 
       isChangePasswordLoading.value = true;
 
-      // Reauthenticate user with current password to verify it
       try {
-        await SupabaseConfig.client.auth.signInWithPassword(
+        await _authService.reauthenticateWithPassword(
           email: email.value,
           password: currentPasswordController.text.trim(),
         );
@@ -709,30 +634,27 @@ class ProfileController extends GetxController {
         return;
       }
 
-      // Update password
       await _authService.updatePassword(
         newPassword: newPasswordController.text.trim(),
       );
 
-      // Clear controllers
       currentPasswordController.clear();
       newPasswordController.clear();
       confirmPasswordController.clear();
 
-      // Reset validation states
       hasMinLengthChangePassword.value = false;
       hasUpperCaseChangePassword.value = false;
       hasLowerCaseChangePassword.value = false;
       hasNumberChangePassword.value = false;
 
-      Get.back(); // Go back to profile page
+      Get.back();
 
       Get.snackbar(
         'Berhasil',
         'Password berhasil diubah',
         backgroundColor: Colors.green[100],
         colorText: Colors.green[900],
-        duration: Duration(seconds: 3),
+        duration: const Duration(seconds: 3),
         icon: Icon(Icons.check_circle, color: Colors.green[900]),
       );
     } catch (e) {
@@ -757,23 +679,23 @@ class ProfileController extends GetxController {
       textConfirm: 'Ya',
       textCancel: 'Tidak',
       confirmTextColor: Colors.white,
-      buttonColor: Color(0xFF26A69A),
+      buttonColor: const Color(0xFF26A69A),
       onConfirm: () async {
         try {
           await _authService.signOut();
-          Get.back(); // Close dialog
-          Get.offAllNamed('/landing-screen'); // Navigate to landing screen
+          Get.back();
+          Get.offAllNamed('/landing-screen');
 
           Get.snackbar(
             'Berhasil',
             'Anda telah keluar dari akun',
             backgroundColor: Colors.green[100],
             colorText: Colors.green[900],
-            duration: Duration(seconds: 2),
+            duration: const Duration(seconds: 2),
           );
         } catch (e) {
           debugPrint('Logout error: $e');
-          Get.back(); // Close dialog
+          Get.back();
           Get.snackbar(
             'Error',
             'Gagal logout. Silakan coba lagi.',

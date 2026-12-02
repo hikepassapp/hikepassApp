@@ -1,45 +1,61 @@
-import '../config/supabase_config.dart';
-import '../models/informasi_model.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
+import '../config/firebase_config.dart';
+import '../models/informasi_model.dart';
 
 class InformasiRepository {
-  final _supabase = SupabaseConfig.client;
+  final FirebaseFirestore _firestore = FirebaseConfig.firestore;
+  static const String _collection = 'informasi';
+  static const String _subCollection = 'informasi_content';
+
+  Future<InformasiModel> _buildModelWithContents(
+    DocumentSnapshot<Map<String, dynamic>> doc,
+  ) async {
+    final data = {'id': doc.id, ...?doc.data()};
+    var model = InformasiModel.fromJson(data);
+
+    // Jika contents belum tersimpan sebagai embedded array, cek subcollection
+    if (model.contents.isEmpty) {
+      final subSnap = await doc.reference.collection(_subCollection).get();
+      if (subSnap.docs.isNotEmpty) {
+        final subContents =
+            subSnap.docs
+                .map(
+                  (c) => InformasiContent.fromJson({
+                    'id': c.id,
+                    'informasi_id': doc.id,
+                    ...c.data(),
+                  }),
+                )
+                .toList()
+              ..sort((a, b) => a.urutan.compareTo(b.urutan));
+        model = model.copyWith(contents: subContents);
+      }
+    }
+
+    return model;
+  }
 
   // Get informasi by kategori dengan contents
   Future<InformasiModel?> getInformasiByKategori(String kategori) async {
     try {
-      debugPrint('🔍 Fetching informasi for kategori: $kategori');
-      
-      // Query dengan join ke informasi_content
-      final response = await _supabase
-          .from('informasi')
-          .select('''
-            id,
-            kategori,
-            image_url,
-            urutan,
-            created_at,
-            updated_at,
-            informasi_content (
-              id,
-              informasi_id,
-              title,
-              description,
-              urutan,
-              created_at,
-              updated_at
-            )
-          ''')
-          .eq('kategori', kategori)
-          .order('urutan', ascending: true)
-          .single();
+      debugPrint('Fetching informasi for kategori: $kategori');
 
-      debugPrint('✅ Found informasi: ${response['kategori']}');
-      debugPrint('   Contents: ${response['informasi_content'].length} items');
+      final snapshot = await _firestore
+          .collection(_collection)
+          .where('kategori', isEqualTo: kategori)
+          .limit(1)
+          .get();
 
-      return InformasiModel.fromJson(response);
+      if (snapshot.docs.isEmpty) return null;
+
+      final model = await _buildModelWithContents(snapshot.docs.first);
+      debugPrint(
+        'Found informasi: ${model.kategori} (${model.contents.length} items)',
+      );
+      return model;
     } catch (e, stackTrace) {
-      debugPrint('❌ Error getInformasiByKategori: $e');
+      debugPrint('Error getInformasiByKategori: $e');
       debugPrint('StackTrace: $stackTrace');
       throw Exception('Gagal mengambil informasi: $e');
     }
@@ -48,36 +64,20 @@ class InformasiRepository {
   // Get all informasi dengan contents
   Future<List<InformasiModel>> getAllInformasi() async {
     try {
-      debugPrint('🔍 Fetching all informasi...');
-      
-      final response = await _supabase
-          .from('informasi')
-          .select('''
-            id,
-            kategori,
-            image_url,
-            urutan,
-            created_at,
-            updated_at,
-            informasi_content (
-              id,
-              informasi_id,
-              title,
-              description,
-              urutan,
-              created_at,
-              updated_at
-            )
-          ''')
-          .order('urutan', ascending: true);
+      debugPrint('Fetching all informasi...');
 
-      debugPrint('✅ Found ${response.length} informasi records');
+      final snapshot = await _firestore.collection(_collection).get();
+      final items = <InformasiModel>[];
 
-      return (response as List)
-          .map((data) => InformasiModel.fromJson(data))
-          .toList();
+      for (final doc in snapshot.docs) {
+        items.add(await _buildModelWithContents(doc));
+      }
+
+      items.sort((a, b) => a.urutan.compareTo(b.urutan));
+      debugPrint('Found ${items.length} informasi records');
+      return items;
     } catch (e, stackTrace) {
-      debugPrint('❌ Error getAllInformasi: $e');
+      debugPrint('Error getAllInformasi: $e');
       debugPrint('StackTrace: $stackTrace');
       throw Exception('Gagal mengambil semua informasi: $e');
     }
@@ -86,57 +86,27 @@ class InformasiRepository {
   // Get informasi by ID
   Future<InformasiModel?> getInformasiById(String id) async {
     try {
-      debugPrint('🔍 Fetching informasi by ID: $id');
-      
-      final response = await _supabase
-          .from('informasi')
-          .select('''
-            id,
-            kategori,
-            image_url,
-            urutan,
-            created_at,
-            updated_at,
-            informasi_content (
-              id,
-              informasi_id,
-              title,
-              description,
-              urutan,
-              created_at,
-              updated_at
-            )
-          ''')
-          .eq('id', id)
-          .single();
+      debugPrint('Fetching informasi by ID: $id');
 
-      debugPrint('✅ Found informasi: ${response['kategori']}');
+      final doc = await _firestore.collection(_collection).doc(id).get();
+      if (!doc.exists || doc.data() == null) return null;
 
-      return InformasiModel.fromJson(response);
+      return await _buildModelWithContents(doc);
     } catch (e) {
-      debugPrint('❌ Error getInformasiById: $e');
+      debugPrint('Error getInformasiById: $e');
       throw Exception('Gagal mengambil informasi: $e');
     }
   }
 
   // Get only contents by informasi_id
-  Future<List<InformasiContent>> getContentsByInformasiId(String informasiId) async {
+  Future<List<InformasiContent>> getContentsByInformasiId(
+    String informasiId,
+  ) async {
     try {
-      debugPrint('🔍 Fetching contents for informasi_id: $informasiId');
-      
-      final response = await _supabase
-          .from('informasi_content')
-          .select()
-          .eq('informasi_id', informasiId)
-          .order('urutan', ascending: true);
-
-      debugPrint('✅ Found ${response.length} contents');
-
-      return (response as List)
-          .map((data) => InformasiContent.fromJson(data))
-          .toList();
+      final info = await getInformasiById(informasiId);
+      return info?.contents ?? [];
     } catch (e) {
-      debugPrint('❌ Error getContentsByInformasiId: $e');
+      debugPrint('Error getContentsByInformasiId: $e');
       throw Exception('Gagal mengambil contents: $e');
     }
   }
@@ -148,28 +118,27 @@ class InformasiRepository {
     int urutan = 0,
   }) async {
     try {
-      debugPrint('➕ Creating new informasi: $kategori');
-      
-      final response = await _supabase
-          .from('informasi')
-          .insert({
-            'kategori': kategori,
-            'image_url': imageUrl,
-            'urutan': urutan,
-          })
-          .select()
-          .single();
+      final now = DateTime.now().toIso8601String();
+      final docRef = _firestore.collection(_collection).doc();
+      final payload = {
+        'id': docRef.id,
+        'kategori': kategori,
+        'image_url': imageUrl,
+        'urutan': urutan,
+        'informasi_content': <Map<String, dynamic>>[],
+        'created_at': now,
+        'updated_at': now,
+      };
 
-      debugPrint('✅ Informasi created successfully');
-
-      return InformasiModel.fromJson(response);
+      await docRef.set(payload);
+      return InformasiModel.fromJson(payload);
     } catch (e) {
-      debugPrint('❌ Error createInformasi: $e');
+      debugPrint('Error createInformasi: $e');
       throw Exception('Gagal membuat informasi: $e');
     }
   }
 
-  // Insert content baru (Admin only)
+  // Insert content baru ke embedded array informasi_content
   Future<InformasiContent> createContent({
     required String informasiId,
     required String title,
@@ -177,24 +146,26 @@ class InformasiRepository {
     int urutan = 0,
   }) async {
     try {
-      debugPrint('➕ Creating new content for informasi: $informasiId');
-      
-      final response = await _supabase
-          .from('informasi_content')
-          .insert({
-            'informasi_id': informasiId,
-            'title': title,
-            'description': description,
-            'urutan': urutan,
-          })
-          .select()
-          .single();
+      final now = DateTime.now().toIso8601String();
+      final contentId = 'content-${DateTime.now().millisecondsSinceEpoch}';
+      final contentData = {
+        'id': contentId,
+        'informasi_id': informasiId,
+        'title': title,
+        'description': description,
+        'urutan': urutan,
+        'created_at': now,
+        'updated_at': now,
+      };
 
-      debugPrint('✅ Content created successfully');
+      await _firestore.collection(_collection).doc(informasiId).update({
+        'informasi_content': FieldValue.arrayUnion([contentData]),
+        'updated_at': now,
+      });
 
-      return InformasiContent.fromJson(response);
+      return InformasiContent.fromJson(contentData);
     } catch (e) {
-      debugPrint('❌ Error createContent: $e');
+      debugPrint('Error createContent: $e');
       throw Exception('Gagal membuat content: $e');
     }
   }
@@ -202,56 +173,58 @@ class InformasiRepository {
   // Update informasi (Admin only)
   Future<void> updateInformasi(String id, Map<String, dynamic> updates) async {
     try {
-      debugPrint('🔄 Updating informasi: $id');
-      
-      await _supabase
-          .from('informasi')
-          .update({
-            ...updates,
-            'updated_at': DateTime.now().toIso8601String(),
-          })
-          .eq('id', id);
-
-      debugPrint('✅ Informasi updated successfully');
+      await _firestore.collection(_collection).doc(id).update({
+        ...updates,
+        'updated_at': DateTime.now().toIso8601String(),
+      });
     } catch (e) {
-      debugPrint('❌ Error updateInformasi: $e');
+      debugPrint('Error updateInformasi: $e');
       throw Exception('Gagal update informasi: $e');
     }
   }
 
-  // Update content (Admin only)
+  // Update content di dalam dokumen informasi (mencari di seluruh dokumen)
   Future<void> updateContent(String id, Map<String, dynamic> updates) async {
     try {
-      debugPrint('🔄 Updating content: $id');
-      
-      await _supabase
-          .from('informasi_content')
-          .update({
-            ...updates,
-            'updated_at': DateTime.now().toIso8601String(),
-          })
-          .eq('id', id);
+      final now = DateTime.now().toIso8601String();
+      final snapshot = await _firestore.collection(_collection).get();
 
-      debugPrint('✅ Content updated successfully');
+      for (final doc in snapshot.docs) {
+        final rawList = doc.data()['informasi_content'];
+        if (rawList is List) {
+          final list = rawList
+              .map((e) => Map<String, dynamic>.from(e as Map))
+              .toList();
+          final idx = list.indexWhere((item) => item['id'] == id);
+          if (idx != -1) {
+            list[idx] = {...list[idx], ...updates, 'updated_at': now};
+            await doc.reference.update({
+              'informasi_content': list,
+              'updated_at': now,
+            });
+            return;
+          }
+        }
+      }
     } catch (e) {
-      debugPrint('❌ Error updateContent: $e');
+      debugPrint('Error updateContent: $e');
       throw Exception('Gagal update content: $e');
     }
   }
 
-  // Delete informasi (akan cascade delete contents juga)
+  // Delete informasi beserta subcollection jika ada
   Future<void> deleteInformasi(String id) async {
     try {
-      debugPrint('🗑️ Deleting informasi: $id');
-      
-      await _supabase
-          .from('informasi')
-          .delete()
-          .eq('id', id);
-
-      debugPrint('✅ Informasi deleted successfully');
+      final docRef = _firestore.collection(_collection).doc(id);
+      final subSnap = await docRef.collection(_subCollection).get();
+      final batch = _firestore.batch();
+      for (final subDoc in subSnap.docs) {
+        batch.delete(subDoc.reference);
+      }
+      batch.delete(docRef);
+      await batch.commit();
     } catch (e) {
-      debugPrint('❌ Error deleteInformasi: $e');
+      debugPrint('Error deleteInformasi: $e');
       throw Exception('Gagal delete informasi: $e');
     }
   }
@@ -259,17 +232,10 @@ class InformasiRepository {
   // Test connection
   Future<bool> testConnection() async {
     try {
-      debugPrint('🧪 Testing informasi connection...');
-      
-      await _supabase
-          .from('informasi')
-          .select('id')
-          .limit(1);
-      
-      debugPrint('✅ Informasi connection successful!');
+      await _firestore.collection(_collection).limit(1).get();
       return true;
     } catch (e) {
-      debugPrint('❌ Informasi connection failed: $e');
+      debugPrint('Informasi connection failed: $e');
       return false;
     }
   }

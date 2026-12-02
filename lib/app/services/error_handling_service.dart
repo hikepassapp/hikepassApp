@@ -1,13 +1,13 @@
 import 'dart:async';
 import 'dart:io';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
 
 class ErrorHandlingService extends GetxService {
   // Connection status
   final isOnline = true.obs;
-  StreamSubscription? _connectivitySubscription;
+  Timer? _connectivityTimer;
 
   @override
   void onInit() {
@@ -17,18 +17,18 @@ class ErrorHandlingService extends GetxService {
 
   @override
   void onClose() {
-    _connectivitySubscription?.cancel();
+    _connectivityTimer?.cancel();
     super.onClose();
   }
 
   // Monitor internet connectivity
   void _initConnectivityMonitoring() {
-    // Check connectivity periodically
-    Timer.periodic(const Duration(seconds: 10), (timer) async {
+    _connectivityTimer = Timer.periodic(const Duration(seconds: 10), (
+      timer,
+    ) async {
       final wasOnline = isOnline.value;
       isOnline.value = await checkConnectivity();
 
-      // Show notification when connection status changes
       if (wasOnline && !isOnline.value) {
         _showOfflineSnackbar();
       } else if (!wasOnline && isOnline.value) {
@@ -91,18 +91,29 @@ class ErrorHandlingService extends GetxService {
       try {
         return await operation();
       } catch (e) {
+        // Jangan retry untuk error validasi/autentikasi yang pasti gagal lagi
+        if (e is FirebaseAuthException &&
+            const {
+              'invalid-credential',
+              'wrong-password',
+              'user-not-found',
+              'email-already-in-use',
+              'weak-password',
+              'invalid-email',
+              'user-disabled',
+            }.contains(e.code)) {
+          rethrow;
+        }
+
         attemptCount++;
 
         if (attemptCount >= maxRetries) {
-          // Max retries reached, show error
           handleError(e, operationName: operationName);
           rethrow;
         }
 
-        // Wait before retrying
         await Future.delayed(retryDelay);
 
-        // Show retry notification
         Get.snackbar(
           'Mencoba Lagi...',
           'Percobaan $attemptCount dari $maxRetries',
@@ -124,10 +135,8 @@ class ErrorHandlingService extends GetxService {
     Color backgroundColor = Colors.red[100]!;
     Color textColor = Colors.red[900]!;
 
-    // Log error for debugging
     _logError(error, operationName);
 
-    // Categorize errors
     if (error is SocketException) {
       title = 'Tidak Ada Koneksi';
       message = 'Periksa koneksi internet Anda dan coba lagi.';
@@ -136,21 +145,16 @@ class ErrorHandlingService extends GetxService {
     } else if (error is TimeoutException) {
       title = 'Timeout';
       message = 'Operasi memakan waktu terlalu lama. Silakan coba lagi.';
-    } else if (error is AuthException) {
-      final authError = _handleAuthException(error);
+    } else if (error is FirebaseAuthException) {
+      final authError = _handleFirebaseAuthException(error);
       title = authError['title']!;
       message = authError['message']!;
-    } else if (error is PostgrestException) {
-      final postgrestError = _handlePostgrestException(error);
-      title = postgrestError['title']!;
-      message = postgrestError['message']!;
-    } else if (error is StorageException) {
-      final storageError = _handleStorageException(error);
-      title = storageError['title']!;
-      message = storageError['message']!;
+    } else if (error is FirebaseException) {
+      final firestoreError = _handleFirebaseException(error);
+      title = firestoreError['title']!;
+      message = firestoreError['message']!;
     }
 
-    // Show error to user
     Get.snackbar(
       title,
       message,
@@ -166,74 +170,89 @@ class ErrorHandlingService extends GetxService {
     );
   }
 
-  // Handle Supabase Auth exceptions
-  Map<String, String> _handleAuthException(AuthException error) {
+  // Handle Firebase Auth exceptions
+  Map<String, String> _handleFirebaseAuthException(
+    FirebaseAuthException error,
+  ) {
     String title = 'Error Autentikasi';
-    String message = error.message;
+    String message = error.message ?? 'Terjadi kesalahan autentikasi';
 
-    if (error.message.contains('Invalid login credentials')) {
-      title = 'Login Gagal';
-      message = 'Email atau password salah';
-    } else if (error.message.contains('Email not confirmed')) {
-      title = 'Email Belum Terverifikasi';
-      message = 'Silakan verifikasi email Anda terlebih dahulu';
-    } else if (error.message.contains('User already registered')) {
-      title = 'Email Sudah Terdaftar';
-      message =
-          'Email ini sudah digunakan. Silakan login atau gunakan email lain';
-    } else if (error.message.contains('Password should be at least')) {
-      title = 'Password Terlalu Pendek';
-      message = 'Password harus minimal 8 karakter';
-    } else if (error.message.contains('Token has expired')) {
-      title = 'Sesi Berakhir';
-      message = 'Sesi Anda telah berakhir. Silakan login kembali';
-    } else if (error.message.contains('Invalid token')) {
-      title = 'Token Tidak Valid';
-      message = 'Silakan login kembali';
+    switch (error.code) {
+      case 'invalid-credential':
+      case 'wrong-password':
+      case 'user-not-found':
+        title = 'Login Gagal';
+        message = 'Email atau password salah';
+        break;
+      case 'email-already-in-use':
+        title = 'Email Sudah Terdaftar';
+        message =
+            'Email ini sudah digunakan. Silakan login atau gunakan email lain';
+        break;
+      case 'weak-password':
+        title = 'Password Terlalu Lemah';
+        message = 'Password harus minimal 8 karakter dan cukup kuat';
+        break;
+      case 'invalid-email':
+        title = 'Format Email Salah';
+        message = 'Format email tidak valid';
+        break;
+      case 'user-disabled':
+        title = 'Akun Dinonaktifkan';
+        message = 'Akun ini telah dinonaktifkan';
+        break;
+      case 'too-many-requests':
+        title = 'Terlalu Banyak Percobaan';
+        message = 'Mohon tunggu beberapa saat sebelum mencoba lagi';
+        break;
+      case 'requires-recent-login':
+        title = 'Sesi Berakhir';
+        message = 'Silakan login kembali untuk melanjutkan operasi ini';
+        break;
+      case 'network-request-failed':
+        title = 'Tidak Ada Koneksi';
+        message = 'Periksa koneksi internet Anda dan coba lagi';
+        break;
     }
 
     return {'title': title, 'message': message};
   }
 
-  // Handle Supabase Postgrest exceptions
-  Map<String, String> _handlePostgrestException(PostgrestException error) {
+  // Handle Cloud Firestore / Firebase exceptions
+  Map<String, String> _handleFirebaseException(FirebaseException error) {
     String title = 'Error Database';
-    String message = 'Terjadi kesalahan saat menyimpan data';
+    String message = error.message ?? 'Terjadi kesalahan saat memproses data';
 
-    if (error.message.contains('duplicate key')) {
-      title = 'Data Duplikat';
-      message = 'Data yang Anda masukkan sudah ada';
-    } else if (error.message.contains('foreign key')) {
-      title = 'Data Tidak Valid';
-      message = 'Terdapat kesalahan pada data yang dimasukkan';
-    } else if (error.message.contains('violates check constraint')) {
-      title = 'Format Data Salah';
-      message = 'Format data yang dimasukkan tidak sesuai';
+    switch (error.code) {
+      case 'permission-denied':
+        title = 'Akses Ditolak';
+        message = 'Anda tidak memiliki izin untuk mengakses data ini';
+        break;
+      case 'not-found':
+        title = 'Data Tidak Ditemukan';
+        message = 'Data yang dicari tidak tersedia';
+        break;
+      case 'already-exists':
+        title = 'Data Duplikat';
+        message = 'Data yang Anda masukkan sudah ada';
+        break;
+      case 'unavailable':
+        title = 'Layanan Tidak Tersedia';
+        message = 'Koneksi ke server terganggu. Silakan coba lagi';
+        break;
+      case 'deadline-exceeded':
+        title = 'Timeout';
+        message = 'Permintaan terlalu lama diproses. Silakan coba lagi';
+        break;
+      case 'failed-precondition':
+        title = 'Konfigurasi Index Diperlukan';
+        message = 'Query memerlukan composite index di Firebase Console';
+        break;
     }
 
     return {'title': title, 'message': message};
   }
 
-  // Handle Supabase Storage exceptions
-  Map<String, String> _handleStorageException(StorageException error) {
-    String title = 'Error Upload';
-    String message = 'Gagal mengupload file';
-
-    if (error.message.contains('row-level security')) {
-      title = 'Akses Ditolak';
-      message = 'Anda tidak memiliki izin untuk mengupload file';
-    } else if (error.message.contains('Payload too large')) {
-      title = 'File Terlalu Besar';
-      message = 'Ukuran file melebihi batas maksimal';
-    } else if (error.message.contains('Invalid mime type')) {
-      title = 'Format File Salah';
-      message = 'Format file tidak didukung';
-    }
-
-    return {'title': title, 'message': message};
-  }
-
-  // Log errors (can be extended to send to crash reporting service)
   void _logError(dynamic error, String? operationName) {
     final timestamp = DateTime.now().toIso8601String();
     final operation = operationName ?? 'Unknown';
@@ -243,11 +262,7 @@ class ErrorHandlingService extends GetxService {
     print('Operation: $operation');
     print('Error Type: ${error.runtimeType}');
     print('Error Message: $error');
-    print('Stack Trace:');
-    print(StackTrace.current);
     print('===============================');
-
-    
   }
 
   // Show loading with timeout

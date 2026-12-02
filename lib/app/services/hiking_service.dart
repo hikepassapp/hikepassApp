@@ -1,16 +1,18 @@
+import 'dart:async';
+
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:get/get.dart';
+import '../config/firebase_config.dart';
 import '../models/hiking_model.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
-import '../config/supabase_config.dart';
 import '../models/riwayat_model.dart';
 import 'riwayat_service.dart';
 
 class HikingService extends GetxService {
   final RxList<HikingModel> _hikingList = <HikingModel>[].obs;
 
-  String? get _userId => SupabaseConfig.client.auth.currentUser?.id;
+  FirebaseFirestore get _firestore => FirebaseConfig.firestore;
+  String? get _userId => FirebaseConfig.auth.currentUser?.uid;
 
-  // Return RxList so changes are properly observed
   RxList<HikingModel> get allHikings => _hikingList;
 
   List<HikingModel> get pendingCheckIns =>
@@ -25,63 +27,64 @@ class HikingService extends GetxService {
   @override
   void onInit() {
     super.onInit();
-    print('🏔️ HikingService initialized - Instance: $hashCode');
-    // No mock data - start empty until reservations are made
+    print('HikingService initialized - Instance: $hashCode');
   }
 
-  /// Load hiking records from Supabase for the current user
-  Future<void> loadFromSupabase({String? status}) async {
+  /// Load hiking records from Firestore for the current user
+  Future<void> loadFromFirestore({String? status}) async {
     final userId = _userId;
     if (userId == null) {
-      print('⚠️ Cannot load hiking: user not logged in');
+      print('Cannot load hiking: user not logged in');
       return;
     }
 
     try {
-      print('📥 Loading hiking records from Supabase for user: $userId');
+      print('Loading hiking records from Firestore for user: $userId');
       final rows = await fetchHikingByUser(userId, status: status);
 
       _hikingList.clear();
 
       for (var row in rows) {
         final hiking = HikingModel(
-          id: row['id'],
-          reservasiId: row['reservasi_id'] ?? '',
-          paymentId: row['payment_id'],
-          mountainName: row['mountain_name'] ?? '-',
-          hikingTrail: row['hiking_trail'] ?? '-',
+          id: (row['id'] ?? '').toString(),
+          reservasiId: (row['reservasi_id'] ?? '').toString(),
+          paymentId: row['payment_id']?.toString(),
+          mountainName: (row['mountain_name'] ?? '-').toString(),
+          hikingTrail: (row['hiking_trail'] ?? '-').toString(),
           startDate:
-              DateTime.tryParse(row['start_date'] ?? '') ?? DateTime.now(),
-          checkInDate: DateTime.tryParse(row['check_in_date'] ?? ''),
-          checkOutDate: DateTime.tryParse(row['check_out_date'] ?? ''),
-          status: _parseStatus(row['status']),
-          checkInItems: row['check_in_items'],
+              DateTime.tryParse((row['start_date'] ?? '').toString()) ??
+              DateTime.now(),
+          checkInDate: DateTime.tryParse(
+            (row['check_in_date'] ?? '').toString(),
+          ),
+          checkOutDate: DateTime.tryParse(
+            (row['check_out_date'] ?? '').toString(),
+          ),
+          status: _parseStatus(row['status']?.toString()),
+          checkInItems: row['check_in_items']?.toString(),
           checkInCheckboxes: (row['check_in_checkboxes'] as List?)
-              ?.cast<bool>(),
-          checkOutItems: row['check_out_items'],
+              ?.map((e) => e == true)
+              .toList(),
+          checkOutItems: row['check_out_items']?.toString(),
           checkOutCheckboxes: (row['check_out_checkboxes'] as List?)
-              ?.cast<bool>(),
+              ?.map((e) => e == true)
+              .toList(),
         );
 
         _hikingList.add(hiking);
       }
 
-      print('✅ Loaded ${_hikingList.length} hiking records from Supabase');
-      // If there are reservations that should show as pending but no hiking
-      // row exists yet, create a local pending HikingModel so the UI can
-      // display the check-in card. This covers cases where reservation was
-      // created/paid but the hiking entry hasn't been inserted or synced.
-      try {
-        print('🔎 Checking reservations for pending hiking entries...');
-        final reservRows = await SupabaseConfig.client
-            .from('reservasi')
-            .select()
-            .eq('user_id', userId);
+      print('Loaded ${_hikingList.length} hiking records from Firestore');
 
-        final reservRowsList = (reservRows as List)
-            .cast<Map<String, dynamic>>();
-        for (var r in reservRowsList) {
-          // robust field access (snake_case or camelCase)
+      // Cek reservasi pending yang belum punya dokumen hiking
+      try {
+        final reservSnap = await _firestore
+            .collection('reservasi')
+            .where('user_id', isEqualTo: userId)
+            .get();
+
+        for (var doc in reservSnap.docs) {
+          final r = {'id': doc.id, ...doc.data()};
           final reservasiId =
               (r['id'] ?? r['reservasiId'] ?? r['reservation_id'])?.toString();
           final hikingStatusField =
@@ -98,44 +101,39 @@ class HikingService extends GetxService {
               hikingStatusField.toLowerCase().contains('waiting') ||
               paymentStatusField.toLowerCase().contains('lunas');
 
-          if (isPendingReservasi) {
-            if (reservasiId != null &&
-                !_hikingList.any((h) => h.reservasiId == reservasiId)) {
-              // create a lightweight HikingModel from reservation data
-              final mountainName =
-                  (r['mountain_name'] ?? r['mountainName'] ?? r['title'] ?? '-')
-                      .toString();
-              final hikingTrail =
-                  (r['hiking_trail'] ?? r['hikingTrail'] ?? r['jalur'] ?? '-')
-                      .toString();
-              final startDate =
-                  DateTime.tryParse(
-                    (r['start_date'] ?? r['startDate'] ?? '').toString(),
-                  ) ??
-                  DateTime.now();
+          if (isPendingReservasi &&
+              reservasiId != null &&
+              !_hikingList.any((h) => h.reservasiId == reservasiId)) {
+            final mountainName =
+                (r['mountain_name'] ?? r['mountainName'] ?? r['title'] ?? '-')
+                    .toString();
+            final hikingTrail =
+                (r['hiking_trail'] ?? r['hikingTrail'] ?? r['jalur'] ?? '-')
+                    .toString();
+            final startDate =
+                DateTime.tryParse(
+                  (r['start_date'] ?? r['startDate'] ?? '').toString(),
+                ) ??
+                DateTime.now();
 
-              final synthetic = HikingModel(
-                id: 'hiking-resv-$reservasiId',
-                reservasiId: reservasiId,
-                paymentId: (r['payment_code'] ?? r['paymentCode'])?.toString(),
-                mountainName: mountainName,
-                hikingTrail: hikingTrail,
-                startDate: startDate,
-                status: HikingStatus.pending,
-              );
+            final synthetic = HikingModel(
+              id: 'hiking-resv-$reservasiId',
+              reservasiId: reservasiId,
+              paymentId: (r['payment_code'] ?? r['paymentCode'])?.toString(),
+              mountainName: mountainName,
+              hikingTrail: hikingTrail,
+              startDate: startDate,
+              status: HikingStatus.pending,
+            );
 
-              print(
-                '➕ Adding synthetic hiking for reservasi $reservasiId (pending)',
-              );
-              _hikingList.add(synthetic);
-            }
+            _hikingList.add(synthetic);
           }
         }
       } catch (e) {
-        print('⚠️ Error while checking reservations for pending hikes: $e');
+        print('Error while checking reservations for pending hikes: $e');
       }
     } catch (e) {
-      print('❌ Error loading hiking from Supabase: $e');
+      print('Error loading hiking from Firestore: $e');
     }
   }
 
@@ -158,13 +156,6 @@ class HikingService extends GetxService {
     required DateTime startDate,
     String? userId,
   }) async {
-    print('�️ === HikingService.createFromReservation START ===');
-    print('   Mountain: $mountainName');
-    print('   Trail: $hikingTrail');
-    print('   Date: $startDate');
-    print('   Passed userId: $userId');
-    print('   _userId from auth: $_userId');
-
     final hiking = HikingModel(
       id: 'hiking-${DateTime.now().millisecondsSinceEpoch}',
       reservasiId: reservasiId,
@@ -177,13 +168,8 @@ class HikingService extends GetxService {
 
     _hikingList.add(hiking);
     final uid = userId ?? _userId;
-    print('   Final uid to use: $uid');
 
-    // ALWAYS upsert to database - even if uid is null, let the database handle it
-    // This ensures the hiking record is persisted
-    print('   ✅ Upserting hiking with userId: $uid');
     await _upsertHiking(hiking, userId: uid);
-    print('🏔️ === HikingService.createFromReservation END ===');
     return hiking;
   }
 
@@ -191,17 +177,28 @@ class HikingService extends GetxService {
     String userId, {
     String? status,
   }) async {
-    final base = SupabaseConfig.client
-        .from('hiking')
-        .select('*')
-        .eq('user_id', userId);
+    final snapshot = await _firestore
+        .collection('hiking')
+        .where('user_id', isEqualTo: userId)
+        .get();
 
-    final filtered = (status != null && status.isNotEmpty)
-        ? base.eq('status', status)
-        : base;
+    var rows = snapshot.docs
+        .map((doc) => {'id': doc.id, ...doc.data()})
+        .toList();
 
-    final rows = await filtered.order('start_date', ascending: false);
-    return (rows as List).cast<Map<String, dynamic>>();
+    if (status != null && status.isNotEmpty) {
+      rows = rows.where((r) => r['status'] == status).toList();
+    }
+
+    rows.sort((a, b) {
+      final aDate = DateTime.tryParse((a['start_date'] ?? '').toString()) ??
+          DateTime(1970);
+      final bDate = DateTime.tryParse((b['start_date'] ?? '').toString()) ??
+          DateTime(1970);
+      return bDate.compareTo(aDate);
+    });
+
+    return rows;
   }
 
   HikingModel? getHikingById(String id) {
@@ -214,10 +211,7 @@ class HikingService extends GetxService {
 
   Future<void> processInitialCheckIn(String hikingId) async {
     final index = _hikingList.indexWhere((h) => h.id == hikingId);
-    if (index == -1) {
-      print('❌ Hiking not found: $hikingId');
-      return;
-    }
+    if (index == -1) return;
 
     _hikingList[index] = _hikingList[index].copyWith(
       checkInDate: DateTime.now(),
@@ -231,10 +225,7 @@ class HikingService extends GetxService {
     required List<bool> checkInCheckboxes,
   }) async {
     final index = _hikingList.indexWhere((h) => h.id == hikingId);
-    if (index == -1) {
-      print('❌ Hiking not found: $hikingId');
-      return;
-    }
+    if (index == -1) return;
 
     _hikingList[index] = _hikingList[index].copyWith(
       checkInItems: checkInItems,
@@ -243,28 +234,23 @@ class HikingService extends GetxService {
     );
     await _upsertHiking(_hikingList[index]);
 
-    // Also update riwayat table with the new hiking status
     try {
       final riwayatService = Get.isRegistered<RiwayatService>()
           ? Get.find<RiwayatService>()
           : Get.put(RiwayatService(), permanent: true);
       final reservasiId = _hikingList[index].reservasiId;
-      // Assuming riwayat.id matches reservasi_id
       await riwayatService.updateHikingStatus(
         reservasiId,
         HikingHistoryStatus.hiking,
       );
     } catch (e) {
-      print('⚠️ Could not update riwayat status: $e');
+      print('Could not update riwayat status: $e');
     }
   }
 
   Future<void> processInitialCheckOut(String hikingId) async {
     final index = _hikingList.indexWhere((h) => h.id == hikingId);
-    if (index == -1) {
-      print('❌ Hiking not found: $hikingId');
-      return;
-    }
+    if (index == -1) return;
 
     _hikingList[index] = _hikingList[index].copyWith(
       checkOutDate: DateTime.now(),
@@ -278,10 +264,7 @@ class HikingService extends GetxService {
     required List<bool> checkOutCheckboxes,
   }) async {
     final index = _hikingList.indexWhere((h) => h.id == hikingId);
-    if (index == -1) {
-      print('❌ Hiking not found: $hikingId');
-      return;
-    }
+    if (index == -1) return;
 
     _hikingList[index] = _hikingList[index].copyWith(
       checkOutItems: checkOutItems,
@@ -290,7 +273,6 @@ class HikingService extends GetxService {
     );
     await _upsertHiking(_hikingList[index]);
 
-    // Also update riwayat table with the new hiking status
     try {
       final riwayatService = Get.isRegistered<RiwayatService>()
           ? Get.find<RiwayatService>()
@@ -301,7 +283,7 @@ class HikingService extends GetxService {
         HikingHistoryStatus.finished,
       );
     } catch (e) {
-      print('⚠️ Could not update riwayat status for checkout: $e');
+      print('Could not update riwayat status for checkout: $e');
     }
   }
 
@@ -328,12 +310,7 @@ class HikingService extends GetxService {
       if (_userId != null) 'userId': _userId,
     };
 
-    final uid = _userId;
-    if (uid != null) {
-      await _upsertHiking(hiking, userId: uid);
-    } else {
-      await _upsertHiking(hiking);
-    }
+    await _upsertHiking(hiking, userId: _userId);
     _hikingList.removeWhere((h) => h.id == hikingId);
 
     return historyData;
@@ -344,8 +321,7 @@ class HikingService extends GetxService {
   }
 
   Future<void> _upsertHiking(HikingModel h, {String? userId}) async {
-    final client = SupabaseConfig.client;
-    final uid = userId ?? _userId; // Get user_id from parameter or auth
+    final uid = userId ?? _userId;
     final payload = {
       'id': h.id,
       'reservasi_id': h.reservasiId,
@@ -360,37 +336,36 @@ class HikingService extends GetxService {
       'check_in_checkboxes': h.checkInCheckboxes,
       'check_out_items': h.checkOutItems,
       'check_out_checkboxes': h.checkOutCheckboxes,
-      if (uid != null) 'user_id': uid, // Always include user_id if available
+      'user_id': ?uid,
+      'updated_at': DateTime.now().toIso8601String(),
     };
+
     try {
-      print(
-        '📤 Upserting hiking to DB with payload keys: ${payload.keys.toList()}',
-      );
-      print('   user_id in payload: ${payload['user_id']}');
-      final response = await client.from('hiking').upsert(payload).select();
-      print('✅ Hiking upserted successfully: ${h.id}');
-      print('   Response: $response');
+      await _firestore
+          .collection('hiking')
+          .doc(h.id)
+          .set(payload, SetOptions(merge: true));
+      print('Hiking upserted successfully: ${h.id}');
     } catch (e) {
-      print('❌ Error upserting hiking: $e');
-      print('   Payload was: $payload');
+      print('Error upserting hiking: $e');
     }
   }
 
-  // Clean DB helpers
   Future<Map<String, dynamic>> dbCheckIn({
     required String reservasiId,
     required String userId,
     DateTime? at,
   }) async {
-    final client = SupabaseConfig.client;
+    final docRef = _firestore.collection('hiking').doc();
     final payload = {
+      'id': docRef.id,
       'reservasi_id': reservasiId,
       'user_id': userId,
       'status': 'checkedIn',
       'check_in_date': (at ?? DateTime.now()).toIso8601String(),
     };
-    final row = await client.from('hiking').insert(payload).select().single();
-    return row;
+    await docRef.set(payload);
+    return payload;
   }
 
   Future<Map<String, dynamic>> dbCheckOut({
@@ -400,33 +375,26 @@ class HikingService extends GetxService {
     required List<bool> checkOutCheckboxes,
     DateTime? at,
   }) async {
-    final client = SupabaseConfig.client;
+    final docRef = _firestore.collection('hiking').doc(hikingId);
     final payload = {
       'status': 'checkedOut',
       'check_out_date': (at ?? DateTime.now()).toIso8601String(),
       'check_out_items': checkOutItems,
       'check_out_checkboxes': checkOutCheckboxes,
     };
-    final row = await client
-        .from('hiking')
-        .update(payload)
-        .eq('id', hikingId)
-        .eq('user_id', userId)
-        .select()
-        .single();
-    return row;
+    await docRef.set(payload, SetOptions(merge: true));
+    final updated = await docRef.get();
+    return {'id': updated.id, ...?updated.data()};
   }
 
-  RealtimeChannel subscribeUserHiking(String userId, void Function() onChange) {
-    final channel = SupabaseConfig.client
-        .channel('hiking-user-$userId')
-        .onPostgresChanges(
-          event: PostgresChangeEvent.all,
-          schema: 'public',
-          table: 'hiking',
-          callback: (_) => onChange(),
-        )
-        .subscribe();
-    return channel;
+  StreamSubscription<QuerySnapshot<Map<String, dynamic>>> subscribeUserHiking(
+    String userId,
+    void Function() onChange,
+  ) {
+    return _firestore
+        .collection('hiking')
+        .where('user_id', isEqualTo: userId)
+        .snapshots()
+        .listen((_) => onChange());
   }
 }
