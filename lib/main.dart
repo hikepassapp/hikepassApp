@@ -5,7 +5,7 @@ import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:hikepass_app/app/services/error_handling_service.dart';
 import 'app/routes/app_pages.dart';
 import 'package:hikepass_app/app/shared/theme/app_colors.dart';
-import 'app/config/supabase_config.dart';
+import 'app/config/firebase_config.dart';
 import 'app/services/auth_service.dart';
 import 'app/services/hiking_service.dart';
 import 'app/services/riwayat_service.dart';
@@ -19,7 +19,7 @@ void main() async {
   await dotenv.load();
   await initializeDateFormatting('id_ID', null);
   await initializeDateFormatting('id_ID', null);
-  await SupabaseConfig.initialize();
+  await FirebaseConfig.initialize();
   Get.put(ErrorHandlingService());
   Get.put(AuthService());
   Get.put(HikingService());

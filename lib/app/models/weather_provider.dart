@@ -1,9 +1,10 @@
 // app/data/providers/weather_provider.dart
 
+import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:get/get.dart';
 
 class WeatherProvider extends GetConnect {
-  static const String _apiKey = '3381fdd4ce05562d4af15444f35bfdc4';
+  static String get _apiKey => (dotenv.env['OPENWEATHER_API_KEY'] ?? '').trim();
   static const String _baseUrl = 'https://api.openweathermap.org/data/2.5';
 
   @override

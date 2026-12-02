@@ -49,5 +49,11 @@ app.*.map.json
 .env.local
 .env.*.local
 
-android/key.properties
-*.jks
+# Firebase configuration files
+firebase.json
+lib/firebase_options.dart
+android/app/google-services.json
+ios/Runner/GoogleService-Info.plist
+
+# Android Gradle build outputs
+/android/build/

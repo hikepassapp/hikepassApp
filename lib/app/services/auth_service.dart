@@ -1,75 +1,96 @@
+import 'dart:async';
+
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:get/get.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
-import '../config/supabase_config.dart';
+import '../config/firebase_config.dart';
 
 class AuthService extends GetxService {
-  final _supabase = SupabaseConfig.client;
+  final FirebaseAuth _auth = FirebaseConfig.auth;
+  final FirebaseFirestore _firestore = FirebaseConfig.firestore;
+  StreamSubscription<User?>? _authSub;
 
   // Check if user is logged in
-  bool get isLoggedIn => _supabase.auth.currentUser != null;
+  bool get isLoggedIn => _auth.currentUser != null;
 
   // Get current user
-  User? get currentUser => _supabase.auth.currentUser;
+  User? get currentUser => _auth.currentUser;
 
   @override
   void onInit() {
     super.onInit();
-    // Listen to auth state changes
-    _supabase.auth.onAuthStateChange.listen((data) {
-      final event = data.event;
-      if (event == AuthChangeEvent.signedIn) {
-        print('User signed in: ${data.session?.user.email}');
-      } else if (event == AuthChangeEvent.signedOut) {
+    _authSub = _auth.authStateChanges().listen((user) {
+      if (user != null) {
+        print('User signed in: ${user.email}');
+      } else {
         print('User signed out');
-        // Only navigate if we're not already on landing screen
-        if (Get.currentRoute != '/landing-screen') {
+        const publicRoutes = {
+          '',
+          '/',
+          '/landing-screen',
+          '/role-selection',
+          '/login',
+          '/login-password',
+          '/login-reset-password',
+          '/register',
+          '/register-password',
+          '/register-otp',
+        };
+        if (!publicRoutes.contains(Get.currentRoute)) {
           Get.offAllNamed('/landing-screen');
         }
-      } else if (event == AuthChangeEvent.tokenRefreshed) {
-        print('Token refreshed automatically');
       }
     });
   }
-  // Get user profile
+
+  @override
+  void onClose() {
+    _authSub?.cancel();
+    super.onClose();
+  }
+
+  // Get user profile from Firestore users/{uid}
   Future<Map<String, dynamic>?> getUserProfile() async {
     try {
-      final userId = _supabase.auth.currentUser?.id;
-      if (userId == null) return null;
+      final uid = _auth.currentUser?.uid;
+      if (uid == null) return null;
 
-      final response = await _supabase
-          .from('users')
-          .select()
-          .eq('id', userId)
-          .single();
+      final doc = await _firestore.collection('users').doc(uid).get();
+      if (!doc.exists) return null;
 
-      return response;
+      return {'id': doc.id, ...?doc.data()};
     } catch (e) {
       print('Error getting user profile: $e');
       return null;
     }
   }
 
-  // Get pendaki specific profile
+  // Get pendaki specific profile from nested map inside users/{uid}
   Future<Map<String, dynamic>?> getPendakiProfile() async {
     try {
-      final userId = _supabase.auth.currentUser?.id;
-      if (userId == null) return null;
+      final uid = _auth.currentUser?.uid;
+      if (uid == null) return null;
 
-      final response = await _supabase
-          .from('pendaki_profiles')
-          .select()
-          .eq('id', userId)
-          .single();
+      final doc = await _firestore.collection('users').doc(uid).get();
+      if (!doc.exists) return null;
 
-      return response;
+      final data = doc.data();
+      if (data == null) return null;
+
+      final nested = data['pendaki_profile'];
+      if (nested is Map) {
+        return {'id': uid, ...Map<String, dynamic>.from(nested)};
+      }
+
+      return {'id': uid, ...data};
     } catch (e) {
       print('Error getting pendaki profile: $e');
       return null;
     }
   }
 
-  // Register new user
-  Future<AuthResponse> signUpWithEmail({
+  // Register new user with Firebase Auth + create Firestore users/{uid} document
+  Future<UserCredential> signUpWithEmail({
     required String email,
     required String password,
     required String fullName,
@@ -81,33 +102,41 @@ class AuthService extends GetxService {
       print('Email: $email');
       print('User Type: $userType');
 
-      // Step 1: Create auth user (trigger will auto-create users & pendaki_profiles)
-      final response = await _supabase.auth.signUp(
+      final credential = await _auth.createUserWithEmailAndPassword(
         email: email,
         password: password,
-        emailRedirectTo: null, // Don't send confirmation email
       );
 
-      print('=== Auth Response ===');
-      print('User ID: ${response.user?.id}');
-      print('User Email: ${response.user?.email}');
+      final user = credential.user;
+      if (user != null) {
+        await user.updateDisplayName(fullName);
+        final now = DateTime.now().toIso8601String();
 
-      if (response.user != null) {
-        // Step 2: Update users table with additional info
-        print('=== Updating User Profile ===');
-        await _supabase
-            .from('users')
-            .update({
-              'full_name': fullName,
-              'phone_number': phoneNumber,
-              'user_type': userType,
-            })
-            .eq('id', response.user!.id);
+        await _firestore.collection('users').doc(user.uid).set({
+          'id': user.uid,
+          'email': email,
+          'full_name': fullName,
+          'phone_number': phoneNumber ?? '',
+          'user_type': userType,
+          'avatar_url': '',
+          'created_at': now,
+          'updated_at': now,
+          'pendaki_profile': {
+            'id': user.uid,
+            'full_name': fullName,
+            'phone_number': phoneNumber ?? '',
+            'nik': '',
+            'birth_date': null,
+            'gender': 'Laki-laki',
+            'full_address': '',
+            'updated_at': now,
+          },
+        }, SetOptions(merge: true));
 
-        print('=== User Profile Updated Successfully ===');
+        print('=== User Profile Created in Firestore Successfully ===');
       }
 
-      return response;
+      return credential;
     } catch (e) {
       print('=== SignUp Error ===');
       print('Error: $e');
@@ -115,7 +144,7 @@ class AuthService extends GetxService {
     }
   }
 
-  // Update pendaki profile
+  // Update pendaki profile inside users/{uid}
   Future<void> updatePendakiProfile({
     required String nik,
     required String emergencyContact,
@@ -125,20 +154,22 @@ class AuthService extends GetxService {
     String? hikingExperience,
   }) async {
     try {
-      final userId = _supabase.auth.currentUser?.id;
-      if (userId == null) throw Exception('User not logged in');
+      final uid = _auth.currentUser?.uid;
+      if (uid == null) throw Exception('User not logged in');
 
-      await _supabase
-          .from('pendaki_profiles')
-          .update({
-            'nik': nik,
-            'emergency_contact': emergencyContact,
-            'emergency_phone': emergencyPhone,
-            'blood_type': bloodType,
-            'health_conditions': healthConditions,
-            'hiking_experience': hikingExperience,
-          })
-          .eq('id', userId);
+      final now = DateTime.now().toIso8601String();
+      await _firestore.collection('users').doc(uid).set({
+        'updated_at': now,
+        'pendaki_profile': {
+          'nik': nik,
+          'emergency_contact': emergencyContact,
+          'emergency_phone': emergencyPhone,
+          'blood_type': bloodType,
+          'health_conditions': healthConditions,
+          'hiking_experience': hikingExperience,
+          'updated_at': now,
+        },
+      }, SetOptions(merge: true));
     } catch (e) {
       print('Error updating pendaki profile: $e');
       rethrow;
@@ -146,80 +177,53 @@ class AuthService extends GetxService {
   }
 
   // Login with email and password
-  Future<AuthResponse> signInWithEmail({
+  Future<UserCredential> signInWithEmail({
     required String email,
     required String password,
   }) async {
-    try {
-      final response = await _supabase.auth.signInWithPassword(
-        email: email,
-        password: password,
-      );
-      return response;
-    } catch (e) {
-      rethrow;
-    }
+    return _auth.signInWithEmailAndPassword(email: email, password: password);
   }
 
-  // Send OTP to email for registration/login
-  Future<void> sendOtpToEmail({required String email}) async {
-    try {
-      await _supabase.auth.signInWithOtp(email: email, shouldCreateUser: false);
-    } catch (e) {
-      rethrow;
-    }
-  }
-
-  // Send OTP for password reset
-  Future<void> sendPasswordResetOtp({required String email}) async {
-    try {
-      // For password reset, use the same OTP mechanism as login
-      await _supabase.auth.signInWithOtp(email: email, shouldCreateUser: false);
-    } catch (e) {
-      rethrow;
-    }
-  }
-
-  // Verify OTP
-  Future<AuthResponse> verifyOtp({
+  // Reauthenticate current user with password (required before password change)
+  Future<void> reauthenticateWithPassword({
     required String email,
-    required String token,
+    required String password,
   }) async {
-    try {
-      final response = await _supabase.auth.verifyOTP(
-        email: email,
-        token: token,
-        type: OtpType.email,
-      );
-      return response;
-    } catch (e) {
-      rethrow;
+    final user = _auth.currentUser;
+    if (user == null) throw Exception('User not logged in');
+
+    final credential = EmailAuthProvider.credential(
+      email: email,
+      password: password,
+    );
+    await user.reauthenticateWithCredential(credential);
+  }
+
+  // Send email verification link (Firebase Auth native)
+  Future<void> sendEmailVerification() async {
+    final user = _auth.currentUser;
+    if (user != null && !user.emailVerified) {
+      await user.sendEmailVerification();
     }
   }
 
-  // Reset password (send reset email)
+  // Reset password (send reset link email via Firebase Auth)
   Future<void> resetPassword({required String email}) async {
-    try {
-      await _supabase.auth.resetPasswordForEmail(email);
-    } catch (e) {
-      rethrow;
-    }
+    await _auth.sendPasswordResetEmail(email: email);
   }
 
   // Update password
   Future<void> updatePassword({required String newPassword}) async {
-    try {
-      await _supabase.auth.updateUser(UserAttributes(password: newPassword));
-    } catch (e) {
-      rethrow;
-    }
+    final user = _auth.currentUser;
+    if (user == null) throw Exception('User not logged in');
+    await user.updatePassword(newPassword);
   }
 
   // Logout
   Future<void> signOut() async {
-    await _supabase.auth.signOut();
+    await _auth.signOut();
   }
 
   // Listen to auth state changes
-  Stream<AuthState> get authStateChanges => _supabase.auth.onAuthStateChange;
+  Stream<User?> get authStateChanges => _auth.authStateChanges();
 }

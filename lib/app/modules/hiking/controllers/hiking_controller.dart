@@ -15,7 +15,7 @@ class HikingController extends GetxController {
     print('HikingService instance: ${_hikingService.hashCode}');
     print('Current hiking items: ${_hikingService.allHikings.length}');
     // Ensure persisted hiking data is loaded so the check-in tab shows pending hikes
-    _hikingService.loadFromSupabase();
+    _hikingService.loadFromFirestore();
     final args = Get.arguments;
     if (args is Map && args['tab'] is int) {
       tabIndex.value = args['tab'] as int;
@@ -32,7 +32,7 @@ class HikingController extends GetxController {
   /// Refresh hiking data from database
   Future<void> refreshHikingData() async {
     print('🔄 Refreshing hiking data...');
-    await _hikingService.loadFromSupabase();
+    await _hikingService.loadFromFirestore();
     print('✅ Hiking data refreshed - ${_hikingService.allHikings.length} items');
   }
 

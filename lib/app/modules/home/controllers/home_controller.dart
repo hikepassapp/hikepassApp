@@ -7,14 +7,14 @@ import '../../../models/weather_repository.dart';
 import '../../../models/weather_model.dart';
 import '../../../repositories/paket_wisata_repository.dart';
 import '../../../repositories/berita_repository.dart';
-// auth service already imported above
+import '../../../services/firestore_seeder.dart';
 import 'package:geolocator/geolocator.dart';
 
 class HomeController extends GetxController {
   final WeatherRepository _weatherRepository = Get.find<WeatherRepository>();
   final PaketWisataRepository _paketWisataRepository = PaketWisataRepository();
   final BeritaRepository _beritaRepository = BeritaRepository();
-  final AuthService _authService = AuthService();
+  final AuthService _authService = Get.find<AuthService>();
 
   var userName = ''.obs;
   var userEmail = ''.obs;
@@ -36,6 +36,11 @@ class HomeController extends GetxController {
   @override
   void onInit() {
     super.onInit();
+    _initHomeData();
+  }
+
+  Future<void> _initHomeData() async {
+    await FirestoreSeeder.seedIfEmpty();
     loadUserProfile();
     loadBerita();
     loadPaketWisata();
@@ -190,7 +195,7 @@ class HomeController extends GetxController {
   // Getter untuk temperature dalam format string
   String get temperatureString => '${temperature.value.toStringAsFixed(1)}°C';
 
-  // Load Paket Wisata dari Supabase
+  // Load Paket Wisata dari Firestore
   Future<void> loadPaketWisata() async {
     try {
       isLoadingPaket.value = true;
@@ -213,7 +218,7 @@ class HomeController extends GetxController {
     }
   }
 
-  // Load Berita dari Supabase
+  // Load Berita dari Firestore
   Future<void> loadBerita() async {
     try {
       isLoadingBerita.value = true;

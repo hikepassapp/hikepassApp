@@ -185,8 +185,8 @@ class RiwayatDetailView extends GetView<RiwayatController> {
     
     print('🔄 Refreshing detail view data...');
     await Future.wait([
-      hikingService.loadFromSupabase(),
-      riwayatService.loadFromSupabase(),
+      hikingService.loadFromFirestore(),
+      riwayatService.loadFromFirestore(),
     ]);
     print('✅ Detail view data refreshed');
     print('   Total hikings: ${hikingService.allHikings.length}');

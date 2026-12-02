@@ -1,3 +1,13 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
+
+DateTime? _parseDateTime(dynamic value) {
+  if (value == null) return null;
+  if (value is Timestamp) return value.toDate();
+  if (value is DateTime) return value;
+  if (value is String && value.isNotEmpty) return DateTime.tryParse(value);
+  return null;
+}
+
 class InformasiModel {
   final String id;
   final String kategori; // 'peraturan', 'tips', 'umum'
@@ -17,48 +27,48 @@ class InformasiModel {
     this.updatedAt,
   });
 
-  // Factory constructor untuk parsing JSON dari Supabase
+  // Factory constructor untuk parsing JSON dari Firestore
   factory InformasiModel.fromJson(Map<String, dynamic> json) {
     List<InformasiContent> contentsList = [];
-    
-    // Parse contents jika ada
-    if (json['informasi_content'] != null) {
-      contentsList = (json['informasi_content'] as List)
-          .map((content) => InformasiContent.fromJson(content))
+
+    final rawContents = json['informasi_content'] ?? json['contents'];
+    if (rawContents is List) {
+      contentsList = rawContents
+          .map(
+            (content) => InformasiContent.fromJson(
+              Map<String, dynamic>.from(content as Map),
+            ),
+          )
           .toList();
-      
-      // Sort berdasarkan urutan
+
       contentsList.sort((a, b) => a.urutan.compareTo(b.urutan));
     }
 
     return InformasiModel(
-      id: json['id'] ?? '',
-      kategori: json['kategori'] ?? '',
-      imageUrl: json['image_url'] ?? '',
-      urutan: json['urutan'] ?? 0,
+      id: (json['id'] ?? '').toString(),
+      kategori: (json['kategori'] ?? '').toString(),
+      imageUrl: (json['image_url'] ?? '').toString(),
+      urutan: (json['urutan'] ?? 0) is int
+          ? json['urutan'] as int
+          : int.tryParse(json['urutan'].toString()) ?? 0,
       contents: contentsList,
-      createdAt: json['created_at'] != null 
-          ? DateTime.parse(json['created_at']) 
-          : null,
-      updatedAt: json['updated_at'] != null 
-          ? DateTime.parse(json['updated_at']) 
-          : null,
+      createdAt: _parseDateTime(json['created_at']),
+      updatedAt: _parseDateTime(json['updated_at']),
     );
   }
 
-  // Method untuk convert ke JSON (untuk insert/update)
   Map<String, dynamic> toJson() {
     return {
       'id': id,
       'kategori': kategori,
       'image_url': imageUrl,
       'urutan': urutan,
+      'informasi_content': contents.map((c) => c.toJson()).toList(),
       'created_at': createdAt?.toIso8601String(),
       'updated_at': updatedAt?.toIso8601String(),
     };
   }
 
-  // Copy with method
   InformasiModel copyWith({
     String? id,
     String? kategori,
@@ -99,24 +109,20 @@ class InformasiContent {
     this.updatedAt,
   });
 
-  // Factory constructor untuk parsing JSON dari Supabase
   factory InformasiContent.fromJson(Map<String, dynamic> json) {
     return InformasiContent(
-      id: json['id'] ?? '',
-      informasiId: json['informasi_id'] ?? '',
-      title: json['title'] ?? '',
-      description: json['description'] ?? '',
-      urutan: json['urutan'] ?? 0,
-      createdAt: json['created_at'] != null 
-          ? DateTime.parse(json['created_at']) 
-          : null,
-      updatedAt: json['updated_at'] != null 
-          ? DateTime.parse(json['updated_at']) 
-          : null,
+      id: (json['id'] ?? '').toString(),
+      informasiId: (json['informasi_id'] ?? '').toString(),
+      title: (json['title'] ?? '').toString(),
+      description: (json['description'] ?? '').toString(),
+      urutan: (json['urutan'] ?? 0) is int
+          ? json['urutan'] as int
+          : int.tryParse(json['urutan'].toString()) ?? 0,
+      createdAt: _parseDateTime(json['created_at']),
+      updatedAt: _parseDateTime(json['updated_at']),
     );
   }
 
-  // Method untuk convert ke JSON (untuk insert/update)
   Map<String, dynamic> toJson() {
     return {
       'id': id,
@@ -129,7 +135,6 @@ class InformasiContent {
     };
   }
 
-  // Copy with method
   InformasiContent copyWith({
     String? id,
     String? informasiId,

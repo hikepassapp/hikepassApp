@@ -1,3 +1,13 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
+
+DateTime? _parseOptionalDate(dynamic value) {
+  if (value == null) return null;
+  if (value is Timestamp) return value.toDate();
+  if (value is DateTime) return value;
+  if (value is String && value.isNotEmpty) return DateTime.tryParse(value);
+  return null;
+}
+
 class LaporanModel {
   final String? id;
   final String namaPelapor;
@@ -32,18 +42,15 @@ class LaporanModel {
 
   factory LaporanModel.fromJson(Map<String, dynamic> json) {
     return LaporanModel(
-      id: json['id'],
-      namaPelapor: json['nama_pelapor'] ?? '',
-      tanggalKejadian: DateTime.parse(json['tanggal_kejadian']),
-      lokasiKejadian: json['lokasi_kejadian'] ?? '',
-      deskripsiKejadian: json['deskripsi_kejadian'] ?? '',
-      fotoUrl: json['foto_url'],
-      createdAt: json['created_at'] != null 
-          ? DateTime.parse(json['created_at']) 
-          : null,
-      updatedAt: json['updated_at'] != null 
-          ? DateTime.parse(json['updated_at']) 
-          : null,
+      id: json['id']?.toString(),
+      namaPelapor: (json['nama_pelapor'] ?? '').toString(),
+      tanggalKejadian:
+          _parseOptionalDate(json['tanggal_kejadian']) ?? DateTime.now(),
+      lokasiKejadian: (json['lokasi_kejadian'] ?? '').toString(),
+      deskripsiKejadian: (json['deskripsi_kejadian'] ?? '').toString(),
+      fotoUrl: json['foto_url']?.toString(),
+      createdAt: _parseOptionalDate(json['created_at']),
+      updatedAt: _parseOptionalDate(json['updated_at']),
     );
   }
 

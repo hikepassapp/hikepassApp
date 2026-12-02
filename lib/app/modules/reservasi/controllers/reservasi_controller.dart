@@ -210,7 +210,7 @@ class ReservasiController extends GetxController {
 
     final authService = Get.find<AuthService>();
     final currentUser = authService.currentUser;
-    final userId = currentUser?.id;
+    final userId = currentUser?.uid;
 
     print('🔐 Auth Debug: currentUser=$currentUser, userId=$userId');
     if (userId == null) {
@@ -317,8 +317,8 @@ class ReservasiController extends GetxController {
       try {
         if (Get.isRegistered<RiwayatService>()) {
           final riwayatService = Get.find<RiwayatService>();
-          print('🔄 Refreshing history data from Supabase...');
-          await riwayatService.loadFromSupabase();
+          print('Refreshing history data from Firestore...');
+          await riwayatService.loadFromFirestore();
           print('✅ History refreshed');
         }
       } catch (e) {
@@ -326,7 +326,7 @@ class ReservasiController extends GetxController {
       }
 
       print('💾 STEP 5: Refresh hiking...');
-      await _hikingService.loadFromSupabase();
+      await _hikingService.loadFromFirestore();
       print(
         '   ✅ Hiking refreshed - count: ${_hikingService.allHikings.length}',
       );
